@@ -6040,17 +6040,19 @@ for _entry in _REDUCTION_OP_TESTS:
 
 
 class ArgDifferenceModel(nn.Module):
-    def __init__(self, dim: Optional[int]):
+    def __init__(self, dim: Optional[int], keepdim: bool):
         super().__init__()
         self.dim = dim
+        self.keepdim = keepdim
         self.flip_dims = (0, 1) if dim is None else (dim,)
 
     def forward(self, x: torch.Tensor):
         # Each difference has negative entries, which unsigned indices would wrap.
         flipped = x.flip(self.flip_dims)
+        d, k = self.dim, self.keepdim
         return (
-            torch.argmax(x, self.dim) - torch.argmax(flipped, self.dim),
-            torch.argmin(flipped, self.dim) - torch.argmin(x, self.dim),
+            torch.argmax(x, d, k) - torch.argmax(flipped, d, k),
+            torch.argmin(flipped, d, k) - torch.argmin(x, d, k),
         )
 
 
@@ -6058,16 +6060,19 @@ class ArgDifferenceModel(nn.Module):
 class ArgDifferenceTest(OpTestCase):
     name = "arg_difference"
 
-    def __init__(self, dim: Optional[int] = 1):
+    def __init__(self, dim: Optional[int] = 1, keepdim: bool = False):
         self.dim = dim
+        self.keepdim = keepdim
         self.name = f"arg_difference_{'all' if dim is None else f'dim{dim}'}"
+        if keepdim:
+            self.name += "_keepdim"
 
     @classmethod
     def get_test_configs(cls) -> List["ArgDifferenceTest"]:
-        return [cls(1), cls(None)]
+        return [cls(1), cls(None), cls(None, keepdim=True)]
 
     def create_model(self) -> nn.Module:
-        return ArgDifferenceModel(self.dim)
+        return ArgDifferenceModel(self.dim, self.keepdim)
 
     def create_inputs(self) -> Tuple[torch.Tensor, ...]:
         # Rows alternate between falling and rising, and the global max comes
