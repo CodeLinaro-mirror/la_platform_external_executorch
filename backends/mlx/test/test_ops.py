@@ -6039,6 +6039,44 @@ for _entry in _REDUCTION_OP_TESTS:
     globals()[_cls.__name__] = _cls
 
 
+class ArgDifferenceModel(nn.Module):
+    def __init__(self, dim: Optional[int]):
+        super().__init__()
+        self.dim = dim
+        self.flip_dims = (0, 1) if dim is None else (dim,)
+
+    def forward(self, x: torch.Tensor):
+        # Each difference has negative entries, which unsigned indices would wrap.
+        flipped = x.flip(self.flip_dims)
+        return (
+            torch.argmax(x, self.dim) - torch.argmax(flipped, self.dim),
+            torch.argmin(flipped, self.dim) - torch.argmin(x, self.dim),
+        )
+
+
+@register_test
+class ArgDifferenceTest(OpTestCase):
+    name = "arg_difference"
+
+    def __init__(self, dim: Optional[int] = 1):
+        self.dim = dim
+        self.name = f"arg_difference_{'all' if dim is None else f'dim{dim}'}"
+
+    @classmethod
+    def get_test_configs(cls) -> List["ArgDifferenceTest"]:
+        return [cls(1), cls(None)]
+
+    def create_model(self) -> nn.Module:
+        return ArgDifferenceModel(self.dim)
+
+    def create_inputs(self) -> Tuple[torch.Tensor, ...]:
+        # Rows alternate between falling and rising, and the global max comes
+        # first, so both differences are negative somewhere for every dim.
+        x = torch.arange(24.0, 0.0, -1.0).reshape(4, 6)
+        x[1::2] = x[1::2].flip(1)
+        return (x,)
+
+
 # --- Global max (aten.max.default) - no dim argument ---
 
 
@@ -9144,6 +9182,41 @@ class SampleGreedyTest(OpTestCase):
             torch.tensor(self.temperature),
             torch.tensor(0, dtype=torch.int64),
         )
+
+
+class IndexDifferenceModel(nn.Module):
+    def forward(self, x: torch.Tensor, temperature: torch.Tensor):
+        # Each difference has negative entries, which unsigned indices would wrap.
+        flipped = x.flip(1)
+
+        def sample(logits: torch.Tensor) -> torch.Tensor:
+            return torch.ops.mlx.sample(
+                logits, temperature, _KEEP_ALL_TOP_K, _TOP_P_OFF, None
+            )
+
+        return (
+            torch.sort(x, 1)[1] - torch.sort(flipped, 1)[1],
+            torch.argsort(flipped, 1) - torch.argsort(x, 1),
+            torch.topk(x, 3, 1)[1] - torch.topk(flipped, 3, 1)[1],
+            sample(x) - sample(flipped),
+        )
+
+
+@register_test
+class IndexDifferenceTest(OpTestCase):
+    """Indices from sort, argsort, topk and greedy sample stay signed."""
+
+    name = "index_difference"
+
+    def create_model(self) -> nn.Module:
+        return IndexDifferenceModel()
+
+    def create_inputs(self) -> Tuple[torch.Tensor, ...]:
+        # Rows alternate between falling and rising, so every difference is
+        # negative somewhere.
+        x = torch.arange(24.0, 0.0, -1.0).reshape(4, 6)
+        x[1::2] = x[1::2].flip(1)
+        return (x, torch.tensor(0.0))
 
 
 # ---------------------------------------------------------------------------
