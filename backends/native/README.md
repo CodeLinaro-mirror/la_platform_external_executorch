@@ -411,6 +411,9 @@ graph node on the CPU.
 The CUDA and HIP architectures default to the CI runners'
 (`NATIVE_CUDA_ARCHITECTURES=86`, `NATIVE_HIP_ARCHITECTURES=gfx950`); set them
 for other GPUs, for example `80` for an A100 or `gfx942` for an MI300X.
+`NATIVE_HIP_FLAGS` passes extra HIP compiler flags, such as
+`--offload-compress`. The ROCm job runs twice: on the CI image's ROCm, and on
+AMD's ROCm 10 Python packages with compressed device code.
 
 ### GGML engine
 

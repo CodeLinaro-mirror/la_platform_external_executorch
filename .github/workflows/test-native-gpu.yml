@@ -127,7 +127,10 @@ jobs:
         NATIVE_CUDA_ARCHITECTURES=86 bash .ci/scripts/test-native.sh ggml-cuda
 
   native-ggml-rocm:
-    name: native-ggml-rocm
+    # system-7.2 builds and runs on the image's ROCm. pip-10.0 builds and runs
+    # on AMD's ROCm 10 Python packages instead, the runtime users get from pip,
+    # with compressed device code.
+    name: native-ggml-rocm${{ matrix.rocm-runtime == 'pip-10.0' && ' (pip-10.0)' || '' }}
     needs: native-run-decision
     # A fork cannot be issued the OIDC token that reaches the ROCm runners.
     if: |
@@ -138,6 +141,10 @@ jobs:
         !startsWith(github.ref, 'refs/tags/ciflow/') ||
         startsWith(github.ref, 'refs/tags/ciflow/rocm/')
       )
+    strategy:
+      fail-fast: false
+      matrix:
+        rocm-runtime: [system-7.2, pip-10.0]
     uses: pytorch/test-infra/.github/workflows/linux_job_v2.yml@main
     permissions:
       id-token: write
@@ -163,7 +170,24 @@ jobs:
         ./install_requirements.sh
         pip install cmake ninja flatbuffers ruamel.yaml tabulate \
           -r backends/native/requirements.txt
+        rocm_runtime="${{ matrix.rocm-runtime }}"
+        if [[ "${rocm_runtime}" == "pip-10.0" ]]; then
+          amd_index=https://stable.repo.amd.com/rocm/whl-next/  # @lint-ignore
+          pip install --index-url "${amd_index}" "rocm[libraries,devel]==10.0.0"
+          ROCM_PATH="$(rocm-sdk path --root)"
+          export ROCM_PATH
+          export CMAKE_PREFIX_PATH="${CMAKE_PREFIX_PATH}:${ROCM_PATH}"
+          core_lib="$(python -c 'import os, _rocm_sdk_core as m; print(os.path.dirname(m.__file__))')/lib"
+          libs_lib="$(python -c 'import os, _rocm_sdk_libraries as m; print(os.path.dirname(m.__file__))')/lib"
+          export LD_LIBRARY_PATH="${core_lib}:${libs_lib}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          export NATIVE_HIP_FLAGS=--offload-compress
+        fi
         NATIVE_HIP_ARCHITECTURES=gfx950 bash .ci/scripts/test-native.sh ggml-rocm
+        if [[ "${rocm_runtime}" == "pip-10.0" ]]; then
+          # The run above must have used the pip runtime, not the image's.
+          ldd cmake-out/native-ggml-rocm/backends/native/examples/hf_llm/runtime/run_hf_llm_ggml \
+            | grep -F "libamdhip64.so.7 => ${core_lib}/"
+        fi
 
   native-ggml-metal:
     name: native-ggml-metal
