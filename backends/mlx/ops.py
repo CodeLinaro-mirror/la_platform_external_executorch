@@ -954,7 +954,7 @@ _FULL_OPS: List[Tuple[List[Any], str, Optional[float]]] = [
 
 
 def _make_full_handler(op_name: str, fixed_fill: Optional[float]):
-    """Create a handler for full/zeros/ones: shape -> FullNode(shape, v, dtype)."""
+    """Create a handler for full/zeros/ones: shape -> a tensor of v in dtype."""
 
     has_fill_arg = fixed_fill is None
     n_args = 2 if has_fill_arg else 1
@@ -968,21 +968,23 @@ def _make_full_handler(op_name: str, fixed_fill: Optional[float]):
 
         shape = args[0]
         shape_iovs = [P.to_int_or_vid(d) for d in shape]
-        v = (
-            P.to_float_or_vid(args[1])
-            if has_fill_arg
-            else FloatOrVid.from_literal(fixed_fill)
-        )
-        dtype = n.kwargs.get("dtype")
-        if dtype is None:
-            dtype = torch.float32
-
+        v = args[1] if has_fill_arg else fixed_fill
+        dtype = n.meta["val"].dtype
         out = P.make_or_get_slot(n)
+        if isinstance(v, int) and not dtype.is_floating_point and float(v) != v:
+            # A double cannot hold this int, so fill from a constant.
+            fill = emit_lifted_constant(P, v, dtype)
+            P.emit(
+                BroadcastToNode(
+                    x=P.slot_to_tid(fill), out=P.slot_to_tid(out), shape=shape_iovs
+                )
+            )
+            return out
         P.emit(
             FullNode(
                 out=P.slot_to_tid(out),
                 shape=shape_iovs,
-                v=v,
+                v=P.to_float_or_vid(v),
                 scalar_type=torch_dtype_to_scalar_type(dtype),
             )
         )
@@ -1027,7 +1029,7 @@ def _make_full_like_handler(op_name: str, fixed_fill: Optional[float]):
 
         x = args[0]
         v = (
-            P.to_float_or_vid(args[1])
+            P.to_float_or_vid(args[1], exact=not n.meta["val"].dtype.is_floating_point)
             if has_fill_arg
             else FloatOrVid.from_literal(fixed_fill)
         )
@@ -4613,7 +4615,7 @@ def _bitwise_not_handler(P: MLXProgramBuilder, n: Node) -> Slot:
 
 @REGISTRY.register(target=[torch.ops.aten.scalar_tensor.default])
 def _scalar_tensor_handler(P: MLXProgramBuilder, n: Node) -> Slot:
-    """This is equivalent to torch.full([], scalar, dtype=dtype)."""
+    """Fill a 0-D tensor with the scalar in the output dtype."""
     args = P.args(n)
     kwargs = P.kwargs(n)
     require_args(args, 1, 1, "aten.scalar_tensor")
@@ -4627,23 +4629,12 @@ def _scalar_tensor_handler(P: MLXProgramBuilder, n: Node) -> Slot:
     scalar_value = args[0]
 
     out = P.make_or_get_slot(n)
-
-    # Get dtype from kwargs, default to float32
-    dtype = n.kwargs.get("dtype")
-    if dtype is None:
-        # Infer dtype from scalar type
-        if isinstance(scalar_value, bool):
-            dtype = torch.bool
-        elif isinstance(scalar_value, int):
-            dtype = torch.int64
-        else:
-            dtype = torch.float32
-
+    dtype = n.meta["val"].dtype
     P.emit(
         FullNode(
             out=P.slot_to_tid(out),
             shape=[],  # 0-D tensor (scalar)
-            v=P.to_float_or_vid(scalar_value),
+            v=P.to_float_or_vid(scalar_value, exact=not dtype.is_floating_point),
             scalar_type=torch_dtype_to_scalar_type(dtype),
         )
     )
